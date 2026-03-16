@@ -489,7 +489,7 @@ class DataFrameSpool(BaseSpool):
             patch: dc.Patch = patch.select(**select_kwargs)
             # its unfortunate, but currently we need to regenerate the patch
             # dict because the index doesn't carry all the dimensional info
-            info = patch.attrs.flat_dump(exclude=["history"])
+            info = patch.summary.flat_dump(exclude=["history"])
             info["patch"] = patch
             out.append(info)
         if len(out) > expected_len:
@@ -510,6 +510,8 @@ class DataFrameSpool(BaseSpool):
             current.copy(deep=False)[cols2keep]
             .assign(
                 source_index=source.index,
+                # This tracks the current spool row after spool operations.
+                # It is not the source patch identity within a file.
                 current_index=source.index,
                 _modified=lambda x: _column_or_value(x, "_modified", False),
             )

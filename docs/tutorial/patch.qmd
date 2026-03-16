@@ -202,6 +202,35 @@ Markdown(df_str)
 
 Specific data formats may also add attributes (e.g. "gauge_length", "pulse_width"), but this depends on the parser.
 
+`Patch.attrs` only stores non-coordinate metadata. This includes things like network, station, data units, or source metadata such as `path`, `file_format`, and `file_version`.
+
+## Summary
+
+[`Patch.summary`](`dascore.Patch.summary`) provides a read-only combined view of:
+
+- `Patch.attrs` for non-coordinate metadata
+- coordinate summaries derived from `Patch.coords`
+
+Use `Patch.summary` when you need fields such as `time_min`, `time_max`, `distance_step`, or coordinate units.
+
+```{python}
+import dascore as dc
+
+patch = dc.get_example_patch()
+
+print(patch.attrs.tag)
+print(patch.summary.time_min)
+print(patch.summary.distance_step)
+```
+
+For tabular use, [`Patch.flat_dump`](`dascore.Patch.flat_dump`) returns a flat dictionary combining attrs with coordinate summary fields.
+
+```{python}
+row = patch.flat_dump()
+print(row["time_min"])
+print(row["distance_max"])
+```
+
 ## String representation
 
 DASCore Patches have a useful string representation:

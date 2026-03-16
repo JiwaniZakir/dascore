@@ -135,7 +135,6 @@ def _get_attrs(fi, coords, path, file_io):
         path=path,
         file_version=file_io.version,
         file_format=file_io.name,
-        coords=coords,
     )
     return attrs
 

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import dascore as dc
-from dascore.io.core import FiberIO
+from dascore.core.summary import PatchSummary
+from dascore.io.core import FiberIO, _scan_result_to_summary
 from dascore.utils.io import BinaryReader
 from dascore.utils.misc import optional_import
 
@@ -53,20 +54,18 @@ class SegyV1_0(FiberIO):  # noqa
         patch = dc.Patch(coords=coords, data=data, attrs=attrs)
         return dc.spool([patch])
 
-    def scan(self, path, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, path, **kwargs) -> list[PatchSummary]:
         """
         Used to get metadata about a file without reading the whole file.
 
-        This should return a list of
-        [`PatchAttrs`](`dascore.core.attrs.PatchAttrs`) objects
-        from the [dascore.core.attrs](`dascore.core.attrs`) module, or a
-        format-specific subclass.
+        Returns lightweight scan metadata without loading the data array.
         """
         segyio = optional_import(self._package_name)
         with segyio.open(path, ignore_geometry=True) as fi:
             coords = _get_coords(fi)
             attrs = _get_attrs(fi, coords, path, self)
-        return [attrs]
+            dtype = str(fi.dtype)
+        return [_scan_result_to_summary(attrs, coords=coords, dtype=dtype)]
 
     def write(self, spool: dc.Patch | dc.BaseSpool, resource, **kwargs):
         """

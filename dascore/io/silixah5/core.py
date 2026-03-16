@@ -8,7 +8,9 @@ import numpy as np
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.hdf5 import H5Reader
 
 from .utils import _get_attr, _get_patches, _get_version_string
@@ -43,7 +45,7 @@ class SilixaH5V1(FiberIO):
         if version_str:
             return self.name, version_str
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Scan a Silixa HDF5 file, return summary information on the contents."""
         file_version = _get_version_string(resource, self.version)
         extras = {
@@ -51,8 +53,12 @@ class SilixaH5V1(FiberIO):
             "file_format": self.name,
             "file_version": str(file_version),
         }
-        attrs = _get_attr(resource, SilixaPatchAttrs, extras=extras)
-        return [attrs]
+        attrs, coords = _get_attr(resource, SilixaPatchAttrs, extras=extras)
+        return [
+            _scan_result_to_summary(
+                attrs, coords=coords, dtype=str(resource["Acoustic"].dtype)
+            )
+        ]
 
     def read(
         self,

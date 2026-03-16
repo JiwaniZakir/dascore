@@ -6,7 +6,9 @@ import numpy as np
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.hdf5 import H5Reader
 from dascore.utils.models import UnitQuantity, UTF8Str
 
@@ -43,7 +45,7 @@ class DASHDF5(FiberIO):
         if version_str:
             return self.name, version_str
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Get metadata from file."""
         coords = _get_cf_coords(resource)
         extras = {
@@ -52,7 +54,11 @@ class DASHDF5(FiberIO):
             "file_version": str(self.version),
         }
         attrs = _get_cf_attrs(resource, coords, extras=extras)
-        return [attrs]
+        return [
+            _scan_result_to_summary(
+                attrs, coords=coords, dtype=str(resource["das"].dtype)
+            )
+        ]
 
     def read(
         self,

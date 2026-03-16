@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 import dascore as dc
 from dascore.constants import timeable_types
 from dascore.core import Patch
+from dascore.core.summary import PatchSummary
 from dascore.io import BinaryReader, FiberIO
+from dascore.io.core import _scan_result_to_summary
 
-from .utils import _get_data, _get_default_attrs, _get_version_str
+from .utils import _get_all_attrs, _get_data, _get_default_attrs, _get_version_str
 
 
 class TDMSFormatterV4713(FiberIO):
@@ -36,13 +40,18 @@ class TDMSFormatterV4713(FiberIO):
         except Exception:
             return False
 
-    def scan(self, resource: BinaryReader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: BinaryReader, **kwargs) -> list[PatchSummary]:
         """Scan a tdms file, return summary information about the file's contents."""
-        out = _get_default_attrs(resource)
+        out, fileinfo = _get_all_attrs(resource)
+        coords = out.pop("coords")
         out["path"] = getattr(resource, "name", "")
         out["file_format"] = self.name
         out["file_version"] = self.version
-        return [dc.PatchAttrs(**out)]
+        return [
+            _scan_result_to_summary(
+                out, coords=coords, dtype=str(np.dtype(fileinfo["data_type"]))
+            )
+        ]
 
     def read(
         self,
@@ -53,9 +62,9 @@ class TDMSFormatterV4713(FiberIO):
     ) -> dc.BaseSpool:
         """Read a silixa tdms file, return a DataArray."""
         # get all data, total amount of samples and associated attributes
-        data, channel_length, attrs_full = _get_data(resource, lead_in_length=28)
+        data, _channel_length, attrs_full = _get_data(resource, lead_in_length=28)
         attrs = _get_default_attrs(resource, attrs_full)
-        coords = dc.core.get_coord_manager(attrs.pop("coords"))
+        coords = dc.core.get_coord_manager(coords=attrs_full["coords"])
         # trim data if required
         if time is not None or distance is not None:
             coords, data = coords.select(data, time=time, distance=distance)

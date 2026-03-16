@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.hdf5 import H5Reader
 
 from .utils import (
+    DATA_NAMES,
     _get_attr_dict,
     _get_coord_manager,
     _get_reference_names,
@@ -36,12 +39,14 @@ class DASVaderV1(FiberIO):
             return self.name, self.version
         return False
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Scan a DASVader file, return summary information about the file."""
         rec = resource["dDAS"][()]
         cm = _get_coord_manager(resource, rec)
         ref_names = set(_get_reference_names(resource))
         attrs = _get_attr_dict(resource[rec["atrib"]]) if "atrib" in ref_names else {}
+        data_ref = next(iter(DATA_NAMES & ref_names), None)
+        dtype = str(resource[rec[data_ref]].dtype) if data_ref else ""
         attrs.update(
             {
                 "path": resource.filename,
@@ -51,7 +56,7 @@ class DASVaderV1(FiberIO):
                 "dims": cm.dims,
             }
         )
-        return [dc.PatchAttrs(**attrs)]
+        return [_scan_result_to_summary(attrs, coords=cm, dtype=dtype)]
 
     def read(
         self,

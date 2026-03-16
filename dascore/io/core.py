@@ -31,10 +31,12 @@ from dascore.constants import (
 )
 from dascore.core.attrs import str_validator
 from dascore.core.spool import DataFrameSpool
+from dascore.core.summary import PatchSummary
 from dascore.exceptions import (
     InvalidFiberFileError,
     InvalidFiberIOError,
     MissingOptionalDependencyError,
+    PatchAttributeError,
     UnknownFiberFormatError,
 )
 from dascore.utils.io import IOResourceManager, get_handle_from_resource
@@ -46,7 +48,7 @@ from dascore.utils.models import (
     DateTime64,
     TimeDelta64,
 )
-from dascore.utils.pd import _model_list_to_df
+from dascore.utils.patch import get_patch_names
 from dascore.utils.plugins import get_entry_point_loaders
 from dascore.utils.progress import track
 
@@ -78,6 +80,7 @@ class PatchFileSummary(DascoreBaseModel):
     file_version: str = ""
     file_format: str = ""
     path: str | Path = ""
+    source_patch_id: str = ""
 
     @property
     def dim_tuple(self):
@@ -98,6 +101,126 @@ class PatchFileSummary(DascoreBaseModel):
     def flat_dump(self):
         """Alias for dump, for compatibility with PatchAttrs.flat_dump."""
         return self.model_dump()
+
+
+def _scan_result_to_summary(
+    attrs: dc.PatchAttrs | dict | PatchSummary,
+    *,
+    coords=None,
+    shape=None,
+    dtype: str = "",
+    path: str | Path | None = None,
+    file_format: str | None = None,
+    file_version: str | None = None,
+    source_patch_id: str | None = None,
+) -> PatchSummary:
+    """Convert scan metadata into a patch summary."""
+    if isinstance(attrs, PatchSummary):
+        data = attrs.dump_structured()
+    else:
+        raw = attrs.model_dump() if hasattr(attrs, "model_dump") else dict(attrs)
+        data = dict(raw)
+    if coords is not None:
+        data["coords"] = (
+            coords.to_summary_dict() if hasattr(coords, "to_summary_dict") else coords
+        )
+        if shape is None and hasattr(coords, "shape"):
+            shape = coords.shape
+        if (not data.get("dims")) and hasattr(coords, "dims"):
+            data["dims"] = coords.dims
+    if shape is not None:
+        data["shape"] = tuple(shape)
+    if dtype:
+        data["dtype"] = str(np.dtype(dtype))
+    for name, value in {
+        "path": path,
+        "file_format": file_format,
+        "file_version": file_version,
+        "source_patch_id": source_patch_id,
+    }.items():
+        if value not in (None, ""):
+            data[name] = value
+    return PatchSummary(**data)
+
+
+def _patch_to_summary(
+    patch: dc.Patch,
+    *,
+    index: int,
+    path: str | Path | None = None,
+    file_format: str | None = None,
+    file_version: str | None = None,
+) -> PatchSummary:
+    """Convert a loaded patch into a summary tied to its source."""
+    source_patch_id = str(index) if path not in (None, "") else ""
+    return _scan_result_to_summary(
+        patch.summary,
+        path=path or "",
+        file_format=file_format or "",
+        file_version=file_version or "",
+        source_patch_id=source_patch_id,
+    )
+
+
+def _select_patch_from_spool(spool, source_patch_id: object = "") -> dc.Patch:
+    """Select one loaded patch from a spool using source identity."""
+    if len(spool) == 0:
+        msg = "index of [0] is out of bounds for spool."
+        raise IndexError(msg)
+    if source_patch_id not in (None, ""):
+        source_patch_id = str(source_patch_id)
+        patch_names = get_patch_names(spool).astype(str)
+        name_mask = patch_names == source_patch_id
+        if int(name_mask.sum()) == 1:
+            return spool[int(np.flatnonzero(name_mask.to_numpy())[0])]
+        try:
+            index = int(source_patch_id)
+        except (TypeError, ValueError):
+            index = None
+        if index is not None and 0 <= index < len(spool):
+            return spool[index]
+        msg = "Patch could not be uniquely resolved after applying load filters."
+        raise PatchAttributeError(msg)
+    if len(spool) == 1:
+        return spool[0]
+    msg = "Patch could not be uniquely resolved after applying load filters."
+    raise PatchAttributeError(msg)
+
+
+def _load_patch_summary(summary: PatchSummary, **kwargs) -> dc.Patch:
+    """Internal helper for reloading a patch from a PatchSummary."""
+    read_kwargs = {
+        "path": summary.path,
+        "file_format": summary.file_format or None,
+        "file_version": summary.file_version or None,
+    }
+    source_patch_id = summary.source_patch_id
+    read_kwargs.update(kwargs)
+    path = read_kwargs.pop("path", None)
+    if path in (None, ""):
+        msg = "PatchSummary cannot load data because it has no source path."
+        raise PatchAttributeError(msg)
+    spool = dc.read(path, **read_kwargs)
+    try:
+        return _select_patch_from_spool(spool, source_patch_id=source_patch_id)
+    except IndexError as exc:
+        msg = "Patch could not be resolved after applying load filters."
+        raise PatchAttributeError(msg) from exc
+
+
+def _get_reloadable_source_path(resource, fallback: str | Path | None = None) -> str:
+    """Return a reloadable filesystem path for resources that expose one."""
+    candidates = [fallback, resource]
+    for name in ("source", "filename", "name", "path"):
+        candidates.append(getattr(resource, name, None))
+    for candidate in candidates:
+        if candidate in (None, ""):
+            continue
+        if isinstance(candidate, IOResourceManager):
+            candidate = candidate.source
+        if isinstance(candidate, str | Path):
+            return str(candidate)
+    return ""
 
 
 class _FiberIOManager:
@@ -474,12 +597,13 @@ class FiberIO:
 
         *kwargs should include support for selecting expected dimensions. For
         example, distance=(100, 200) would only read data with distance from
-        100 to 200.
+        100 to 200. Multi-patch formats may also accept `source_patch_id` to
+        load one logical patch from the source.
         """
         msg = f"FiberIO: {self.name} has no read method"
         raise NotImplementedError(msg)
 
-    def scan(self, resource, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource, **kwargs) -> list[PatchSummary]:
         """Returns a list of summary info for patches contained in file."""
         # default scan method reads in the file and returns required attributes
         # however, this can be very slow, so each parser should implement scan
@@ -490,12 +614,17 @@ class FiberIO:
             msg = f"FiberIO: {self.name} has no scan or read method"
             raise NotImplementedError(msg)
         out = []
-        for pa in spool:
-            new = pa.attrs.update(
-                file_format=self.name,
-                path=str(resource),
+        source_path = _get_reloadable_source_path(resource)
+        for index, pa in enumerate(spool):
+            out.append(
+                _patch_to_summary(
+                    pa,
+                    index=index,
+                    path=source_path,
+                    file_format=self.name,
+                    file_version=self.version,
+                )
             )
-            out.append(new)
         return out
 
     def write(self, spool: SpoolType, resource, **kwargs):
@@ -697,7 +826,12 @@ def scan_to_df(
         timestamp=timestamp,
         progress=progress,
     )
-    df = _model_list_to_df(info, exclude=exclude)
+    records = []
+    for item in info:
+        records.append(item.flat_dump(exclude=exclude))
+    df = pd.DataFrame(records)
+    if "dims" in df.columns:
+        df["dims"] = df["dims"].astype(str)
     return df
 
 
@@ -787,9 +921,9 @@ def scan(
     ext: str | None = None,
     timestamp: float | None = None,
     progress: PROGRESS_LEVELS | Progress = "standard",
-) -> list[dc.PatchAttrs]:
+) -> list[PatchSummary]:
     """
-    Scan a potential patch source, return a list of PatchAttrs.
+    Scan a potential patch source, return a list of patch summaries.
 
     Parameters
     ----------
@@ -812,8 +946,7 @@ def scan(
 
     Returns
     -------
-    A list of [`PatchAttrs`](`dascore.core.attrs.PatchAttrs`) or subclasses
-    which may have extra fields.
+    A list of [`PatchSummary`](`dascore.PatchSummary`) instances.
 
     Examples
     --------
@@ -822,7 +955,14 @@ def scan(
     >>>
     >>> file_path = fetch("prodml_2.1.h5")
     >>>
-    >>> attr_list = dc.scan(file_path)
+    >>> patch_list = dc.scan(file_path)
+    >>> summary = patch_list[0]
+    >>> summary.dtype
+    'int16'
+    >>> from dascore.io.core import _load_patch_summary
+    >>> patch = _load_patch_summary(summary)
+    >>> patch.dtype == np.dtype(summary.dtype)
+    True
 
     See also [`iter_fs_contents`](`dascore.utils.misc.iter_fs_contents`)
     """
@@ -848,9 +988,18 @@ def scan(
     )
     try:
         for patch_source in tracker:
-            # just pull attrs from patch
+            # Normalize direct patch inputs to summary objects.
             if isinstance(patch_source, dc.Patch):
-                out.append(patch_source.attrs)
+                out.append(
+                    _patch_to_summary(
+                        patch_source,
+                        index=0,
+                        path=_get_reloadable_source_path(
+                            patch_source.summary.path,
+                            fallback=patch_source.summary.path,
+                        ),
+                    )
+                )
                 continue
             with IOResourceManager(patch_source) as man:
                 try:
@@ -889,7 +1038,23 @@ def scan(
                         missing_optional_deps[ex.msg.split(" ")[0]] += 1
                         continue
                 for attr in source:
-                    out.append(dc.PatchAttrs.from_dict(attr))
+                    if isinstance(attr, dc.PatchAttrs):
+                        warnings.warn(
+                            f"FiberIO '{fiber_io.name}' returned PatchAttrs from "
+                            "scan(); return PatchSummary instead. PatchAttrs support "
+                            "will be removed in a future release.",
+                            DeprecationWarning,
+                            stacklevel=2,
+                        )
+                        attr = _scan_result_to_summary(
+                            attr,
+                            path=_get_reloadable_source_path(
+                                resource, fallback=man.source
+                            ),
+                            file_format=fiber_io.name,
+                            file_version=fiber_io.version,
+                        )
+                    out.append(attr)
     # Ensure ctl + c exists scan.
     except KeyboardInterrupt:
         getattr(progress, "stop", lambda: None)()

@@ -88,8 +88,8 @@ class TestG1Scan:
         attrs = g1.scan(g1_path)
         assert len(attrs) == 1
         attr = attrs[0]
-        assert isinstance(attr, dc.PatchAttrs)
-        assert str(g1_path) == attr.path
+        assert isinstance(attr, dc.PatchSummary)
+        assert str(g1_path) == str(attr.path)
         assert attr.file_format == g1.name
         assert attr.file_version == g1.version
 

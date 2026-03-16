@@ -8,7 +8,9 @@ import numpy as np
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.io import BinaryReader
 
 from .utils import (
@@ -53,18 +55,21 @@ class SintelaBinaryV3(FiberIO):
             return self.name, version
         return False
 
-    def scan(self, resource: BinaryReader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: BinaryReader, **kwargs) -> list[PatchSummary]:
         """Scan a file, return summary information on the contents."""
         extras = {
             "path": resource.name,
             "file_format": self.name,
             "file_version": self.version,
         }
-        attrs, _, _ = _get_attrs_coords_header(
+        attrs, coords, header = _get_attrs_coords_header(
             resource, SintelaPatchAttrs, extras=extras
         )
-
-        return [attrs]
+        return [
+            _scan_result_to_summary(
+                attrs, coords=coords, dtype=str(np.dtype(header["dtype"]))
+            )
+        ]
 
     def read(
         self,

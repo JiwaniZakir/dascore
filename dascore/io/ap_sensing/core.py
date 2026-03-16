@@ -8,10 +8,12 @@ import numpy as np
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.hdf5 import H5Reader
 
-from .utils import _get_attrs_dict, _get_patches, _get_version_string
+from .utils import _get_attrs_dict, _get_coords, _get_patches, _get_version_string
 
 
 class APSensingPatchAttrs(dc.PatchAttrs):
@@ -41,7 +43,7 @@ class APSensingV10(FiberIO):
         if version_str:
             return self.name, version_str
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Scan an AP sensing file, return summary info about the contents."""
         file_version = _get_version_string(resource)
         extras = {
@@ -51,7 +53,11 @@ class APSensingV10(FiberIO):
         }
         attrs = _get_attrs_dict(resource)
         attrs.update(extras)
-        return [APSensingPatchAttrs(**attrs)]
+        return [
+            _scan_result_to_summary(
+                attrs, coords=_get_coords(resource), dtype=str(resource["DAS"].dtype)
+            )
+        ]
 
     def read(
         self,

@@ -11,7 +11,7 @@ from typing_extensions import Self
 import dascore as dc
 from dascore.constants import PROGRESS_LEVELS, SpoolType
 from dascore.core.spool import BaseSpool, DataFrameSpool
-from dascore.io.core import FiberIO
+from dascore.io.core import FiberIO, _select_patch_from_spool
 from dascore.utils.docs import compose_docstring
 
 
@@ -33,6 +33,8 @@ class FileSpool(DataFrameSpool):
     Some file formats support storing multiple patches, this is most useful
     for those formats, but should work on all dascore supported formats.
     """
+
+    _drop_columns = ("source_patch_id",)
 
     def __init__(
         self,
@@ -65,7 +67,12 @@ class FileSpool(DataFrameSpool):
 
     def _load_patch(self, kwargs) -> Self:
         """Given a row from the managed dataframe, return a patch."""
-        return dc.read(**kwargs)[0]
+        final_kwargs = dict(kwargs)
+        source_patch_id = final_kwargs.get("source_patch_id", "")
+        spool = dc.read(**final_kwargs)
+        if source_patch_id and len(spool) == 1:
+            return spool[0]
+        return _select_patch_from_spool(spool, source_patch_id=source_patch_id)
 
     @compose_docstring(doc=BaseSpool.update.__doc__)
     def update(self: SpoolType, progress: PROGRESS_LEVELS = "standard") -> Self:

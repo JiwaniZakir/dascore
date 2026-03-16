@@ -6,7 +6,7 @@ import numpy as np
 
 import dascore as dc
 from dascore.io import BinaryReader
-from dascore.io.core import FiberIO
+from dascore.io.core import FiberIO, _scan_result_to_summary
 
 from .utils import _get_patch_attrs, _get_version
 
@@ -48,4 +48,9 @@ class SentekV5(FiberIO):
             "path": resource.name,
         }
 
-        return [_get_patch_attrs(resource, extras=extras)[0]]
+        attrs, coords, _ = _get_patch_attrs(resource, extras=extras)
+        return [
+            _scan_result_to_summary(
+                attrs, coords=coords, dtype=str(np.dtype(np.float32))
+            )
+        ]

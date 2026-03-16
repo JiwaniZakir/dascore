@@ -336,13 +336,6 @@ class CoordManager(DascoreBaseModel):
             }
             out[name] = coord.update(**diff)
         coords = self.new(coord_map=out)
-        # anything not used in coord_info should be put back.
-        # for example, data_units might get put in its own coord called data.
-        for unused_dim in set(coord_info) - set(coords.dims):
-            for key, val in coord_info[unused_dim].items():
-                attr_info[f"{unused_dim}_{key}"] = val
-        attr_info["coords"] = coords.to_summary_dict()
-        attr_info["dims"] = coords.dims
         attrs = dc.PatchAttrs.from_dict(attr_info)
         return coords, attrs
 
@@ -1180,9 +1173,6 @@ def get_coord_manager(
     >>> quality = np.random.random((len(distance), len(time)))
     >>> coords['quality'] = (("distance", "time"), quality)
     >>> cm = get_coord_manager(coords=coords, dims=dims)
-    >>> # Get coordinate manager from typical patch attribute dict
-    >>> attrs = dc.get_example_patch().attrs
-    >>> cm = get_coord_manager(attrs=attrs)
     """
     if coords is not None and attrs is not None:
         msg = (
@@ -1202,8 +1192,6 @@ def get_coord_manager(
     if dims is None:
         if isinstance(coords, Mapping) and all(isinstance(x, str) for x in coords):
             dims = tuple(i for i, v in coords.items() if not isinstance(v, tuple))
-        elif (attrs is not None and "dims" in attrs) or hasattr(attrs, "dims"):
-            dims = tuple(attrs["dims"].split(","))
         else:
             dims = ()
     coords = {} if coords is None else coords

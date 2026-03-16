@@ -10,14 +10,10 @@ from dascore.utils.patch import patch_function
 
 
 def _update_attrs_coord_units(patch: dc.Patch, data_units, coords):
-    """Update attributes with new units."""
-    attrs = patch.attrs
-    # set data units
-    attrs = attrs.update(
-        data_units=data_units,
-        coords=coords.to_summary_dict(),
-    )
-    return attrs
+    """Update attrs for data units only; coordinate units live on coords."""
+    out = patch.attrs.model_dump(exclude_unset=True)
+    out["data_units"] = data_units
+    return dc.PatchAttrs.from_dict(out)
 
 
 @patch_function()
@@ -105,12 +101,16 @@ def convert_units(
     if data_units is not None:
         current_units = patch.attrs.data_units
         data = u_covert_units(patch.data, data_units, current_units)
-        attrs = patch.attrs.update(data_units=data_units, coords={})
+        attrs = patch.attrs.model_dump(exclude_unset=True)
+        attrs["data_units"] = data_units
     else:
         data = patch.data
         attrs = None
     # then update coords and attrs
     coords = patch.coords.convert_units(**kwargs)
+    attrs = _update_attrs_coord_units(
+        patch, attrs.get("data_units") if attrs else None, coords
+    )
     return patch.new(data=data, coords=coords, attrs=attrs)
 
 
@@ -141,5 +141,5 @@ def simplify_units(
     data = patch.data * d_factor if d_factor != 1 else patch.data
     # update coords and coord units in attrs
     coords = patch.coords.simplify_units()
-    new_attrs = attrs.update(data_units=d_units, coords=coords.to_summary_dict())
+    new_attrs = _update_attrs_coord_units(patch, d_units, coords)
     return patch.new(data=data, coords=coords, attrs=new_attrs, dims=patch.dims)

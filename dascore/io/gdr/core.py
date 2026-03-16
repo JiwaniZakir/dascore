@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import dascore as dc
 from dascore.constants import SpoolType
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.io.gdr.utils_das import (
     _get_attrs_coords_and_data,
     _get_version,
@@ -58,15 +60,14 @@ class GDR_V1(FiberIO):  # noqa
             cm, data = _maybe_trim_data(cm, data, **kwargs)
         if not data.size:  # skip empty patches.
             return dc.spool([])
-        attrs = GDRPatchAttrs(**attr_dict)
+        attrs = GDRPatchAttrs.from_dict(attr_dict)
         patch = dc.Patch(coords=cm, data=data[:], attrs=attrs)
         return dc.spool([patch])
 
-    def scan(self, resource: H5Reader, snap=True, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, snap=True, **kwargs) -> list[PatchSummary]:
         """Get the attributes of a resource belong to this type."""
         attrs, cm, data = _get_attrs_coords_and_data(resource, snap)
-        attrs["coords"] = cm.to_summary_dict()
         attrs["path"] = resource.filename
         attrs["file_format"] = self.name
         attrs["file_version"] = self.version
-        return [dc.PatchAttrs(**attrs)]
+        return [_scan_result_to_summary(attrs, coords=cm, dtype=str(data.dtype))]

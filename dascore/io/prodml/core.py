@@ -6,7 +6,9 @@ import numpy as np
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.models import UnitQuantity, UTF8Str
 
 from ...utils.hdf5 import H5Reader
@@ -43,7 +45,7 @@ class ProdMLV2_0(FiberIO):  # noqa
         if version_str:
             return (self.name, version_str)
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Scan a prodml file, return summary information about the file's contents."""
         file_version = _get_prodml_version_str(resource)
         extras = {
@@ -53,7 +55,7 @@ class ProdMLV2_0(FiberIO):  # noqa
         }
         out = []
         for attr, coords in _yield_prodml_attrs_coords(resource, extras=extras):
-            out.append(attr.update(coords=coords))
+            out.append(_scan_result_to_summary(attr, coords=coords))
         return out
 
     def read(

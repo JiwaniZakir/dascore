@@ -10,7 +10,9 @@ import dascore as dc
 import dascore.io.neubrex.utils_das as das_utils
 import dascore.io.neubrex.utils_rfs as rfs_utils
 from dascore.constants import SpoolType
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.hdf5 import H5Reader
 
 
@@ -73,18 +75,20 @@ class NeubrexRFSV1(FiberIO):
             cm, data = rfs_utils._maybe_trim_data(cm, data, **kwargs)
         if not data.size:
             return dc.spool([])
-        attrs = NeubrexRFSPatchAttrs(**attr_dict)
+        attrs = NeubrexRFSPatchAttrs.from_dict(attr_dict)
         patch = dc.Patch(coords=cm, data=data[:], attrs=attrs)
         return dc.spool([patch])
 
-    def scan(self, resource: H5Reader, snap=True, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, snap=True, **kwargs) -> list[PatchSummary]:
         """Get the attributes of a resource belong to this type."""
-        attrs, cm, data = rfs_utils._get_attrs_coords_and_data(resource, snap)
-        attrs["coords"] = cm.to_summary_dict()
+        cm = rfs_utils._get_coord_manager(resource, snap)
+        attrs = rfs_utils._get_attr_dict(resource)
         attrs["path"] = resource.filename
         attrs["file_format"] = self.name
         attrs["file_version"] = self.version
-        return [dc.PatchAttrs(**attrs)]
+        return [
+            _scan_result_to_summary(attrs, coords=cm, dtype=str(resource["data"].dtype))
+        ]
 
 
 class NeubrexDASV1(FiberIO):
@@ -120,15 +124,16 @@ class NeubrexDASV1(FiberIO):
             cm, data = das_utils._maybe_trim_data(cm, data, **kwargs)
         if not data.size:
             return dc.spool([])
-        attrs = NeubrexRFSPatchAttrs(**attr_dict)
+        attrs = NeubrexRFSPatchAttrs.from_dict(attr_dict)
         patch = dc.Patch(coords=cm, data=data[:], attrs=attrs)
         return dc.spool([patch])
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Get the attributes of this format from File."""
-        attrs, cm, data = das_utils._get_attrs_coords_and_data(resource)
-        attrs["coords"] = cm.to_summary_dict()
+        acoustic = resource["Acoustic"]
+        cm = das_utils._get_coord_manager(acoustic)
+        attrs = das_utils._get_attr_dict(acoustic)
         attrs["path"] = resource.filename
         attrs["file_format"] = self.name
         attrs["file_version"] = self.version
-        return [dc.PatchAttrs(**attrs)]
+        return [_scan_result_to_summary(attrs, coords=cm, dtype=str(acoustic.dtype))]

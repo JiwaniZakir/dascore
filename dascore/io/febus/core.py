@@ -10,7 +10,9 @@ import numpy as np
 
 import dascore as dc
 from dascore.constants import opt_timeable_types
+from dascore.core.summary import PatchSummary
 from dascore.io import FiberIO
+from dascore.io.core import _scan_result_to_summary
 from dascore.utils.hdf5 import H5Reader
 from dascore.utils.io import TextReader
 from dascore.utils.models import UTF8Str
@@ -74,7 +76,7 @@ class Febus2(FiberIO):
         if version_str:
             return self.name, version_str
 
-    def scan(self, resource: H5Reader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: H5Reader, **kwargs) -> list[PatchSummary]:
         """Scan a febus file, return summary information about the file's contents."""
         out = []
         file_version = _get_febus_version_str(resource)
@@ -83,10 +85,14 @@ class Febus2(FiberIO):
             "file_format": self.name,
             "file_version": str(file_version),
         }
-        for attr, cm, _ in _yield_attrs_coords(resource):
+        for attr, cm, feb in _yield_attrs_coords(resource):
             attr["coords"] = cm.to_summary_dict()
             attr.update(dict(extras))
-            out.append(FebusPatchAttrs(**attr))
+            out.append(
+                _scan_result_to_summary(
+                    attr, coords=cm, dtype=str(feb.zone[feb.data_name].dtype)
+                )
+            )
         return out
 
     def read(
@@ -127,7 +133,7 @@ class FebusG1CSV1(FiberIO):
         resource.seek(0)  # proactively set resource back to position 0.
         return (self.name, self.version) if is_g1_file else False
 
-    def scan(self, resource: TextReader, **kwargs) -> list[dc.PatchAttrs]:
+    def scan(self, resource: TextReader, **kwargs) -> list[PatchSummary]:
         """Get the coords and attrs of a G1 file."""
         # Handle case of unsupported files (eg spectrum).
         try:
@@ -143,8 +149,8 @@ class FebusG1CSV1(FiberIO):
             }
         )
         attrs_no_private = {i: v for i, v in attrs.items() if not i.startswith("_")}
-        attrs = FebusBOTDRStrainAttrs(coords=coords, **attrs_no_private)
-        return [attrs]
+        attrs = FebusBOTDRStrainAttrs(**attrs_no_private)
+        return [_scan_result_to_summary(attrs, coords=coords, dtype="float64")]
 
     def read(self, resource: TextReader, **kwargs) -> dc.BaseSpool:
         """Read a G1 file, return a Patch object."""

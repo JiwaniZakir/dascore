@@ -9,11 +9,11 @@ import dascore as dc
 from dascore.core.attrs import PatchAttrs
 from dascore.core.coordmanager import get_coord_manager
 from dascore.core.coords import get_coord
-from dascore.utils.misc import suppress_warnings
+from dascore.utils.attrs import separate_coord_info
 from dascore.utils.time import to_int
 
 # Keys not counted as true kwargs for determining if patch is filtered/selected.
-_KWARG_NON_KEYS = {"file_version", "file_format", "path"}
+_KWARG_NON_KEYS = {"file_version", "file_format", "path", "source_patch_id"}
 
 
 # --- Functions for writing DASDAE format
@@ -67,6 +67,7 @@ def _save_array(data, name, group, h5):
     array_node = _create_or_squash_array(h5, group, name, data)
     array_node._v_attrs["is_datetime64"] = is_dt
     array_node._v_attrs["is_timedelta64"] = is_td
+    return array_node
 
 
 def _save_coords(patch, patch_group, h5):
@@ -77,7 +78,14 @@ def _save_coords(patch, patch_group, h5):
         # First save coordinate arrays
         data = coord.values
         save_name = f"_coord_{name}"
-        _save_array(data, save_name, patch_group, h5)
+        array_node = _save_array(data, save_name, patch_group, h5)
+        step = coord.step
+        if step is not None:
+            is_td = np.issubdtype(np.asarray(step).dtype, np.timedelta64)
+            array_node._v_attrs["step"] = to_int(step) if is_td else step
+            array_node._v_attrs["step_is_timedelta64"] = is_td
+        if coord.units is not None:
+            array_node._v_attrs["units"] = str(coord.units)
         # then save dimensions of coordinates
         save_name = f"_cdims_{name}"
         patch_group._v_attrs[save_name] = ",".join(dims)
@@ -107,8 +115,7 @@ def _get_attrs(patch_group):
         if isinstance(val, np.ndarray) and not val.shape:
             val = np.asarray([val])[0]
         out[key] = val
-    with suppress_warnings(DeprecationWarning):
-        return PatchAttrs(**out)
+    return out
 
 
 def _read_array(table_array):
@@ -121,6 +128,34 @@ def _read_array(table_array):
     return data
 
 
+def _translate_legacy_attrs(attrs):
+    """Normalize legacy DASDAE attr payloads to flat coord metadata."""
+    out = dict(attrs)
+    coords = out.pop("coords", {})
+    if hasattr(coords, "to_summary_dict"):
+        coords = coords.to_summary_dict()
+    for name, summary in coords.items():
+        if hasattr(summary, "to_summary"):
+            summary = summary.to_summary()
+        if hasattr(summary, "model_dump"):
+            summary = summary.model_dump()
+        if not isinstance(summary, dict):
+            continue
+        for field in ("units", "step"):
+            key = f"{name}_{field}"
+            value = summary.get(field)
+            if key not in out and value not in (None, ""):
+                out[key] = value
+    dims = out.get("dims", "")
+    dims = tuple(dims.split(",")) if isinstance(dims, str) else tuple(dims or ())
+    for name in dims:
+        old_name = f"d_{name}"
+        new_name = f"{name}_step"
+        if new_name not in out and old_name in out:
+            out[new_name] = out.pop(old_name)
+    return out
+
+
 def _get_coords(patch_group, dims, attrs2):
     """Get the coordinates from a patch group."""
     coord_dict = {}  # just store coordinates here
@@ -128,10 +163,14 @@ def _get_coords(patch_group, dims, attrs2):
     for coord in [x for x in patch_group if x.name.startswith("_coord_")]:
         name = coord.name.replace("_coord_", "")
         array = _read_array(coord)
+        units = getattr(coord._v_attrs, "units", None)
+        step = getattr(coord._v_attrs, "step", None)
+        if getattr(coord._v_attrs, "step_is_timedelta64", False):
+            step = np.timedelta64(step, "ns")
         coord = get_coord(
             data=array,
-            units=getattr(attrs2, f"{name}_units", None),
-            step=getattr(attrs2, f"{name}_step", None),
+            units=units or attrs2.get(f"{name}_units", None),
+            step=step if step is not None else attrs2.get(f"{name}_step", None),
         )
         coord_dict[name] = coord
     # associates coordinates with dimensions
@@ -158,9 +197,11 @@ def _get_dims(patch_group):
 
 def _read_patch(patch_group, **kwargs):
     """Read a patch group, return Patch."""
-    attrs = _get_attrs(patch_group)
+    attrs = _translate_legacy_attrs(_get_attrs(patch_group))
     dims = _get_dims(patch_group)
     coords = _get_coords(patch_group, dims, attrs)
+    _, attr_info = separate_coord_info(attrs, dims=dims)
+    attrs = PatchAttrs.from_dict(attr_info)
     # Note, previously this was wrapped with try, except (Index, KeyError)
     # and the data = np.array(None) in except block. Not sure, why, removed
     # try except.
@@ -186,10 +227,10 @@ def _get_contents_from_patch_groups(h5, file_version, file_format="DASDAE"):
         contents["file_version"] = file_version
         contents["file_format"] = file_format
         contents["path"] = h5.filename
+        contents["source_patch_id"] = group._v_name
         # suppressing warnings because old dasdae files will issue warning
         # due to d_dim rather than dim_step. TODO fix test files in the future
-        with suppress_warnings(DeprecationWarning):
-            out.append(dc.PatchAttrs(**contents))
+        out.append(contents)
     return out
 
 
@@ -216,4 +257,23 @@ def _get_patch_content_from_group(group):
         out[new_key] = value
     # rename dims
     out["dims"] = out.pop("_dims")
+    out = _translate_legacy_attrs(out)
+    legacy_coords, out = separate_coord_info(out, dims=tuple(out["dims"].split(",")))
+    for name, summary in legacy_coords.items():
+        for field, value in summary.items():
+            out.setdefault(f"{name}_{field}", value)
+    for coord_node in [x for x in group if x.name.startswith("_coord_")]:
+        name = coord_node.name.replace("_coord_", "")
+        data = _read_array(coord_node)
+        units = getattr(coord_node._v_attrs, "units", None)
+        step = getattr(coord_node._v_attrs, "step", None)
+        if getattr(coord_node._v_attrs, "step_is_timedelta64", False):
+            step = np.timedelta64(step, "ns")
+        coord = get_coord(data=data, units=units, step=step)
+        summary = coord.to_summary().model_dump()
+        for field, value in summary.items():
+            out[f"{name}_{field}"] = value
+    data_nodes = [x for x in group if x.name == "data"]
+    if data_nodes:
+        out["dtype"] = str(data_nodes[0].dtype)
     return out

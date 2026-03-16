@@ -110,6 +110,21 @@ class _FiberDirectory(FiberIO):
         return False
 
 
+class _ReadOnlySummaryFormatter(FiberIO):
+    """A formatter that relies on FiberIO.scan falling back to read()."""
+
+    name = "_read_only_summary_formatter"
+    version = "1"
+
+    def read(self, resource: Path, **kwargs) -> SpoolType:
+        """Return a simple spool for default scan conversion."""
+        return dc.spool([dc.get_example_patch().update_attrs(tag="fallback")])
+
+    def get_format(self, resource: Path) -> tuple[str, str] | bool:
+        """Only accept HDF5-like paths."""
+        return (self.name, self.version) if Path(resource).suffix == ".h5" else False
+
+
 class TestPatchFileSummary:
     """Tests for getting patch file information."""
 
@@ -347,11 +362,29 @@ class TestScan:
     def test_scan_patch(self, random_patch):
         """Scan should also work on a patch."""
         out = dc.scan_to_df(random_patch)
-        attrs = random_patch.attrs
+        summary = random_patch.summary
         assert len(out) == 1
         ser = out.iloc[0]
-        assert to_datetime64(ser["time_min"]) == to_datetime64(attrs["time_min"])
-        assert to_datetime64(ser["time_max"]) == to_datetime64(attrs["time_max"])
+        assert to_datetime64(ser["time_min"]) == to_datetime64(summary["time_min"])
+        assert to_datetime64(ser["time_max"]) == to_datetime64(summary["time_max"])
+
+    def test_scan_patch_returns_summary(self, random_patch):
+        """Direct patch scan should normalize to a PatchSummary."""
+        out = dc.scan(random_patch)
+        assert len(out) == 1
+        scanned = out[0]
+        assert isinstance(scanned, dc.PatchSummary)
+        assert scanned.dtype == str(random_patch.dtype)
+        assert not scanned.source_patch_id
+
+    def test_scan_multi_patch_includes_source_patch_id(self, tmp_path):
+        """Multi-patch scan rows should include a stable source patch id."""
+        path = tmp_path / "multi_patch.h5"
+        spool = dc.examples.get_example_spool("random_das", length=2)
+        dc.write(spool, path, "DASDAE", file_version="1")
+        out = dc.scan_to_df(path)
+        assert "source_patch_id" in out.columns
+        assert out["source_patch_id"].astype(bool).all()
 
     def test_scan_nested_directory(self, nested_directory_with_patches):
         """Ensure scan picks up files in nested directories."""
@@ -389,6 +422,36 @@ class TestScan:
         with pytest.warns(UserWarning, match=msg):
             scan = dc.scan(terra15_v6_path)
         assert not len(scan)
+
+    def test_scan_legacy_patch_attrs_warns_and_converts(
+        self, monkeypatch, terra15_v6_path
+    ):
+        """FiberIO returning PatchAttrs should warn and be converted to PatchSummary."""
+        fname, ver = FiberIO.manager._get_format(path=terra15_v6_path)
+        fiber_io = FiberIO.manager.get_fiberio(format=fname, version=ver)
+
+        def return_patch_attrs(*args, **kwargs):
+            return [dc.PatchAttrs(tag="legacy")]
+
+        monkeypatch.setattr(fiber_io, "scan", return_patch_attrs)
+
+        with pytest.warns(DeprecationWarning, match="PatchAttrs"):
+            out = dc.scan(terra15_v6_path)
+        assert len(out) == 1
+        assert isinstance(out[0], dc.PatchSummary)
+        assert str(out[0].path) == str(terra15_v6_path)
+
+    def test_default_fiberio_scan_uses_reloadable_source_path(self, tmp_path):
+        """Default FiberIO.scan should store a real file path in summaries."""
+        path = tmp_path / "fallback_scan.h5"
+        path.write_text("placeholder")
+        fio = _ReadOnlySummaryFormatter()
+
+        out = fio.scan(path)
+
+        assert len(out) == 1
+        assert isinstance(out[0], dc.PatchSummary)
+        assert str(out[0].path) == str(path)
 
     def test_keyboard_interrupt(self, monkeypatch):
         """Ensure a keyboard interrupt works when progress bar is going"""

@@ -16,6 +16,7 @@ from typing_extensions import Self
 import dascore as dc
 from dascore.constants import PROGRESS_LEVELS
 from dascore.core.spool import BaseSpool, DataFrameSpool
+from dascore.io.core import _select_patch_from_spool
 from dascore.io.indexer import AbstractIndexer, DirectoryIndexer
 from dascore.utils.docs import compose_docstring
 from dascore.utils.pd import adjust_segments
@@ -42,7 +43,7 @@ class DirectorySpool(DataFrameSpool):
         Dict of keyword arguments to restrict output contents.
     """
 
-    _drop_columns = ("file_format", "file_version", "path")
+    _drop_columns = ("file_format", "file_version", "path", "source_patch_id")
 
     def __init__(
         self,
@@ -126,5 +127,8 @@ class DirectorySpool(DataFrameSpool):
         """Given a row from the managed dataframe, return a patch."""
         final_kwargs = dict(kwargs)
         final_kwargs.update(self._select_kwargs)
-        patch = dc.read(**final_kwargs)[0]
-        return patch
+        source_patch_id = final_kwargs.get("source_patch_id", "")
+        spool = dc.read(**final_kwargs)
+        if source_patch_id and len(spool) == 1:
+            return spool[0]
+        return _select_patch_from_spool(spool, source_patch_id=source_patch_id)
